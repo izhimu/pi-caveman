@@ -7,7 +7,7 @@ Talk like smart caveman. Same brain, fewer tokens.
 Makes the model answer first and cut the ceremony: no greeting, hedging,
 filler, recap, or closer. Articles drop when the sentence still reads in one
 pass. Code, commands, paths, numbers, and exact error strings never change.
-Result depends on model and workload. Measured once on the 3.1.0 skill text (`evals/snapshots/results.json`: claude-opus-5-5, ten prompts, single run, output length only, tiktoken o200k approximation): caveman 3% fewer output tokens at the median than a plain `Answer concisely.` control, inside the noise; ultracave 35%; megacave 9%. No quality-equivalence claim is published. Mode persists until changed or stopped.
+Result depends on model and workload. Measured once on the 3.1.0 skill text (`evals/snapshots/results.json`: claude-opus-5-5, ten prompts, single run, output length only, tiktoken o200k approximation): caveman 3% fewer output tokens at the median than a plain `Answer concisely.` control, inside the noise; ultracave 35%. Megacave changed from Classical Chinese to telegram style after that run, so the old 9% figure no longer describes it. No quality-equivalence claim is published. Mode persists until changed or stopped.
 
 Caveman is one of three sibling skills:
 
@@ -15,7 +15,7 @@ Caveman is one of three sibling skills:
 |-------|---------|-------------|
 | `caveman` | `/caveman` | The voice. Default. Answer first, fluff gone, every fact kept. |
 | `ultracave` | `/ultracave` | Grammar stripped. Fragments, one word when one word is enough, each fact once. |
-| `megacave` | `/megacave` | Classical Chinese (文言文). Far fewer characters, technical terms verbatim. |
+| `megacave` | `/megacave` | Telegram mode. Standard abbreviations, symbols, minimum words, technical terms verbatim. |
 
 `/caveman ultra` and `/caveman wenyan` still work as aliases.
 
@@ -29,7 +29,7 @@ and a user who repeats a question. Resumes after the clear part.
 /caveman              # the voice (default)
 /caveman status       # show current mode without changing it
 /ultracave            # grammar stripped
-/megacave             # classical Chinese
+/megacave             # telegram mode, max compression
 stop caveman          # back to normal prose
 ```
 
@@ -59,7 +59,7 @@ ultracave:
 > Inline object prop, new ref, re-render. `useMemo`.
 
 megacave:
-> 每繪新生對象參照，故重繪；以 `useMemo` 包之則免。
+> Q: Why re-render? A: `inline obj → new ref → re-render. useMemo.`
 
 ## See also
 

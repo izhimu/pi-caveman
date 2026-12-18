@@ -1,11 +1,11 @@
 # megacave
 
-Caveman in Classical Chinese (文言文). Subjects dropped, verbs first, classical particles instead of connective phrases. Code, commands, paths, errors, and numbers stay exactly as they are.
+Telegram mode. Same language as the user, maximum compression: standard abbreviations, symbols instead of words, minimum words per fact. Code, commands, paths, errors, and numbers stay exactly as they are.
 
-**Invoke:** `/megacave` in Claude Code. `/caveman wenyan` still works as an alias.
+**Invoke:** `/caveman megacave` (alias `/caveman wenyan`).
 
-**Characters, not tokens.** The reply on screen gets far shorter. The token bill moves much less: measured once on the 3.1.0 skill text (`evals/snapshots/results.json`: claude-opus-5-5, ten prompts, single run, output length only, tiktoken o200k approximation), 9% fewer output tokens at the median than a plain `Answer concisely.` control, ranging from 12% more to 39% fewer. See [docs/HONEST-NUMBERS.md](../../docs/HONEST-NUMBERS.md).
+**Tokens, and it is honest about it.** Megacave keeps the user's language and cuts the sentence skeleton, so the saving is real but smaller than it looks on screen: the same output carries the same identifiers, the same error strings, and the same technical nouns. No independent token measurement is published for this mode.
 
 Example:
 
-> 每繪新生對象參照，故重繪；以 `useMemo` 包之則免。
+> Q: Why re-render? A: `inline obj → new ref → re-render. useMemo.`

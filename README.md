@@ -11,9 +11,11 @@ Upstream: [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)
 ## Features
 
 - **Auto-activates** on every pi / oh-my-pi session (default: `caveman` mode)
-- **3 dedicated skills** — `caveman` (smart concise voice), `ultracave` (payload only, fragments), and `megacave` (文言文 Classical Chinese)
-- **9 core upstream 3.2.0 rules** — answer first, kill ceremony, STE clarity, preserved comments, bounded tool runs
-- **Per-turn reinforcement** keeps the model concise without prompt bloat or cache misses
+- **3 dedicated skills** — `caveman` (smart concise voice), `ultracave` (payload only, fragments), and `megacave` (telegram mode: abbreviations, symbols, minimum words)
+- **9 core upstream 3.2.0 rules plus a reasoning rule** — answer first, kill ceremony, STE clarity, preserved comments, bounded tool runs; thinking compresses too
+- **Reasoning compression** — the rules cover the model's thinking blocks, not just the visible answer; `/caveman status` reports reasoning tokens when the provider exposes them
+- **System-prompt injection** — rules load as a named prompt section (`caveman_rules`), so they are cache-stable, never appear as a fake user turn, and never name the active mode
+- **Host-accurate** — pi gets a mutable prompt section; oh-my-pi gets an appended prompt block, so its tool-command routing still sees the original blocks verbatim
 - **Natural language triggers** — "talk like caveman", "be brief", "stop caveman", "normal mode" (with negation guard and gap whitelist)
 - **Direct persistence & aliases** — `/caveman <mode>` instantly applies and persists; legacy aliases (`full`, `lite`, `ultra`, `wenyan`) seamlessly mapped
 - **Token savings stats** — tracks session output tokens and estimated savings via `/caveman status` or `/caveman-status`
@@ -67,9 +69,9 @@ Natural-language triggers also work: "talk like caveman", "be brief", "less toke
 
 | Skill / Mode | Description | Savings |
 |--------------|-------------|---------|
-| **`caveman`** | Smart caveman voice. Terse, active voice, 9 upstream 3.2.0 rules (default) | ~65% tokens |
+| **`caveman`** | Smart caveman voice. Terse, active voice, 9 upstream 3.2.0 rules plus a reasoning rule (default) | ~65% tokens |
 | **`ultracave`** | Maximum compression. Grammar stripped, payload only, fragments | ~75% tokens |
-| **`megacave`** | Classical Chinese (文言文). Drastically fewer characters on screen | ~80% tokens |
+| **`megacave`** | Telegram mode. Standard abbreviations, symbols for relations, skeleton cut. Same language as the user | ~80% tokens |
 
 ### Examples
 
@@ -77,7 +79,7 @@ Natural-language triggers also work: "talk like caveman", "be brief", "less toke
 
 - **caveman:** "New object ref each render. Inline object prop = new ref = re-render. Wrap in `useMemo`."
 - **ultracave:** "Inline obj prop, new ref, re-render. `useMemo`."
-- **megacave:** "每繪新生對象參照，故重繪；以 `useMemo` 包之則免。"
+- **megacave:** "Inline obj → new ref → re-render. `useMemo`."
 ## Configuration
 
 Switch and persist directly with `/caveman <mode>` (e.g. `/caveman ultra`).
@@ -97,16 +99,18 @@ Manual config file format:
 }
 ```
 
-Config files accept UTF-8 BOM, UTF-16LE BOM, comments, and trailing commas. Set `reinforce` to `false` or `CAVEMAN_REINFORCE=0` to disable repeated per-turn reminders; activation and mode changes still inject the full skill ruleset. The switch resolves through `CAVEMAN_REINFORCE`, repo config, then user config.
+Config files accept UTF-8 BOM, UTF-16LE BOM, comments, and trailing commas. Set `reinforce` to `false` or `CAVEMAN_REINFORCE=0` to send only a one-line reminder instead of the full ruleset on subsequent oh-my-pi turns; activation and mode changes still inject the full skill ruleset. The switch resolves through `CAVEMAN_REINFORCE`, repo config, then user config.
+
+On pi the switch has no effect: the ruleset lives in the `caveman_rules` section and is rewritten identically every turn. A shorter reminder there would replace the section rather than extend it, deleting rules 1-6 from the model's system prompt.
 
 ## How It Works
 
-pi and oh-my-pi load extensions and skills declared in `package.json` (`pi` / `omp`). This extension hooks into four lifecycle events:
+pi and oh-my-pi load extensions and skills declared in `package.json` (`pi` / `omp`). This extension hooks four lifecycle events (three session boundaries share one handler):
 
-1. **`session_start`** — writes mode flag, notifies user via toast, preserves mid-session modes across compactions/reloads
-2. **`before_agent_start`** — injects full skill ruleset on activation/mode-switch, and lightweight reminders on subsequent turns
+1. **`session_start` / `session_switch` / `session_clear`** — writes mode flag, notifies user via toast, resets counters on fresh sessions, preserves mid-session modes across compactions/reloads
+2. **`before_agent_start`** — writes the ruleset to the `caveman_rules` system-prompt section on pi; on oh-my-pi, which has no section API and clears overrides each turn, appends it as a new block to the per-turn prompt array
 3. **`input`** — intercepts `/caveman` commands and natural-language triggers (with negation and clause-boundary guards)
-4. **`turn_end`** — accumulates token usage and savings stats
+4. **`turn_end`** — accumulates token usage (input, output, cache-read, reasoning) and savings stats
 
 ## Project Structure
 
@@ -117,7 +121,7 @@ pi-caveman/
 ├── skills/
 │   ├── caveman/            # Standard caveman voice (SKILL.md)
 │   ├── ultracave/          # Grammar-stripped fragments (SKILL.md)
-│   └── megacave/           # Classical Chinese 文言文 (SKILL.md)
+│   └── megacave/           # Telegram mode: abbreviations, symbols (SKILL.md)
 ├── CHANGELOG.md
 ├── package.json            # pi & omp package manifest
 ├── tsconfig.json

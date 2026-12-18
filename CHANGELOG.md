@@ -2,6 +2,44 @@
 
 All notable changes to `@izhimu/pi-caveman` will be documented in this file.
 
+## [0.8.0] - 2026-12-18
+
+### Fixed
+- **pi lost most of the ruleset after the first turn**: on any non-mode-change run the handler wrote only the one-line reminder into `caveman_rules`. pi diffs each section against the transcript copy and applies a *replacement*, so rules 1-6, the mode-specific language rule, and the reasoning rule vanished from the system prompt from the second run onward. The section is now rewritten with the full ruleset every turn, which makes the diff a no-op and keeps the cached prefix stable.
+- **`reinforce: false` deleted the section on pi**: the handler left `caveman_rules` unwritten, and `diffSystemPromptSections` turns an omitted section into a `null` patch. pi now ignores the switch; it remains an oh-my-pi knob, which has no section to clobber.
+- **oh-my-pi prompt blocks were flattened**: the handler joined `systemPrompt: string[]` into one string, destroying the block boundaries oh-my-pi's `toolCommandPromptDelivery` inspects to keep tool-command routing alive. The ruleset is now appended as an extra block and every original block stays byte-identical.
+- **Host detection missed real oh-my-pi sessions**: the flag now also reads `OMP_BIN_NAME`, `OMP_PACKAGE_DIR`, `OMPCODE`, and an omp transcript path in `PI_SESSION_FILE` (both separators), so a Termux/managed omp run no longer writes `~/.pi/.caveman-active`.
+
+### Added
+- **Reasoning tokens in `/caveman status`**: `turn_end` accumulates `usage.reasoning` (pi) or `usage.reasoningTokens` (oh-my-pi) and the status block shows `N of that reasoning (X% of output)` when the provider reports it. Reasoning is a subset of output, so totals stay comparable.
+- **Reasoning rule in the fallback ruleset**: rule 10 states that thinking compresses like output. Packages installed without `skills/` previously lost the `## Thoughts` guarantee entirely.
+- **`session_clear` resets counters on oh-my-pi**: its `/clear` path emits the event (verified in `agent-session.ts`); pi never does, so the registration is inert there.
+
+### Changed
+- Status and mode toasts stay UI-only; `notifyMode` no longer touches the status bar, which it cleared while the mode was active.
+
+### Testing
+- 28 tests pass. New coverage: the full ruleset surviving consecutive pi turns with reinforcement both on and off, oh-my-pi's array-shaped prompt keeping its first block, both reasoning-usage spellings, and omission of the reasoning row when unreported. Verified live against pi 1.5.2 (`sections: ["caveman_rules"]`) and omp 18.12.6 (`systemPrompt` array, no section API).
+
+## [0.7.0] - 2026-12-14
+
+### Fixed
+- **Mode name leaked into model context**: the `before_agent_start` injection prefixed every ruleset with `CAVEMAN MODE ACTIVE — mode: <mode>`, and `/caveman status` sent its ANSI status block through `sendMessage`. Both reached the provider as `role: "user"` turns, so the model was told its own mode name and read a colour-coded stats box. Neither exists now: the ruleset is plain skill text, and status is UI-only (`ctx.ui.notify`).
+- **oh-my-pi subagent state pollution**: `sessionStats` and `sessionExplicitOff` were module-level. oh-my-pi re-invokes the extension factory per child session while sharing the imported module, so a subagent's counters and its `/caveman off` corrupted the parent session. Both now live in factory scope.
+
+### Changed
+- **Injection is a system prompt section, not a custom message**: the ruleset is written to `event.systemPromptOptions.sections.caveman_rules` on pi (a named, diffed, cache-stable section persisted as a system-section patch). oh-my-pi exposes no section API and treats a returned `systemPrompt` as a one-turn override, so there the ruleset is appended to the per-turn prompt string.
+- **Megacave is English telegram mode, not Classical Chinese**: standard abbreviations (u, ur, b/c, tho, w/), symbols for relations (`=` `→` `+` `&` `~`), articles/pronouns/copulas cut, one fact per line. Code, paths, errors, negations, and numbers stay verbatim. Legacy `wenyan*` aliases still map to it.
+- **Thoughts are covered by the rules**: all three skills gained a `## Thoughts` section, and the per-turn reminder states it — reasoning compresses the same way as the answer.
+- `/caveman status` and `/caveman-status` report through the TUI toast only; in non-UI (RPC/JSON) mode they print nothing.
+
+### Added
+- `session_clear` is registered as a session boundary. No current host emits it; the registration is forward-compatible, and an unknown reason resets state.
+
+### Testing
+- Runtime tests now cover both host shapes: pi (section mutation, `undefined` return) and oh-my-pi (per-turn `systemPrompt` append, no section API). Added regressions for the mode-name leak, UI-only status, factory isolation across parent/child bindings, and the megacave rewrite. 26 tests pass.
+- Three `parseModeChange` tests were previously order-dependent on the machine's real `~/.config/caveman/config.json` (with `defaultMode: "off"` they failed); they are now sandboxed.
+
 ## [0.6.2] - 2026-12-16
 
 ### Fixed

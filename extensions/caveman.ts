@@ -25,6 +25,10 @@ const __dirname = dirname(__filename);
 export const VALID_MODES = ["caveman", "ultracave", "megacave"] as const;
 export type Mode = (typeof VALID_MODES)[number];
 
+// pi wraps every non-preamble section in a tag of the same name and requires
+// /^[a-z][a-z0-9_-]*$/; the tag doubles as the transcript's section key.
+const CAVEMAN_SECTION = "caveman_rules";
+
 export const LEGACY_MODE_MAP: Record<string, Mode> = {
   "full": "caveman",
   "lite": "caveman",
@@ -48,31 +52,25 @@ interface SessionStats {
   outputTokens: number;
   cacheReadTokens: number;
   inputTokens: number;
+  /** Reasoning/thinking tokens, when the provider reports them. A subset of output. */
+  reasoningTokens: number;
 }
 
-let sessionStats: SessionStats = {
-  turns: 0, outputTokens: 0, cacheReadTokens: 0, inputTokens: 0,
-};
-
-let sessionExplicitOff = false;
+// Fresh zeroed counters: the object is mutated per turn, so every reset needs
+// a new instance rather than a shared constant.
+const freshStats = (): SessionStats => ({
+  turns: 0, outputTokens: 0, cacheReadTokens: 0, inputTokens: 0, reasoningTokens: 0,
+});
 
 export const COMPRESSION_RATIOS: Record<string, number> = {
   caveman: 0.65,
   ultracave: 0.75,
   megacave: 0.80,
-  // legacy aliases for backwards compatibility
-  full: 0.65,
-  lite: 0.35,
-  ultra: 0.75,
-  wenyan: 0.80,
-  "wenyan-lite": 0.60,
-  "wenyan-full": 0.80,
-  "wenyan-ultra": 0.85,
 };
 
 export function estimateSavings(outputTokens: number, mode: string) {
   const canon = canonicalMode(mode) || mode;
-  const ratio = COMPRESSION_RATIOS[canon] ?? COMPRESSION_RATIOS[mode];
+  const ratio = COMPRESSION_RATIOS[canon];
   if (!ratio) return null;
   const estWithout = Math.round(outputTokens / (1 - ratio));
   const estSaved = estWithout - outputTokens;
@@ -91,8 +89,8 @@ const GRAY = `${ESC}90m`;
 
 export function modeColor(mode: string): string {
   if (mode === "off") return GRAY;
-  if (mode === "megacave" || mode.startsWith("wenyan")) return CYAN;
-  return GREEN; // caveman, ultracave, full, ultra
+  if (mode === "megacave") return CYAN;
+  return GREEN; // caveman, ultracave
 }
 
 function bar(pct: number, width = 20): string {
@@ -110,12 +108,21 @@ function truncatePath(p: string, max = 40): string {
 // ── Paths & Host Resolution ─────────────────────────────────────────────────
 
 export function resolveHostDir(): string {
+  // process.title is the only marker a host sets for itself and no other
+  // process can inherit: pi sets "pi" (setupCli), oh-my-pi sets "omp" (cli).
+  // Every OMP_* variable leaks into child shells, so a `pi` started from an
+  // omp session would misdetect as omp if env were consulted first.
+  const title = process.title;
+  const sessionFile = process.env.PI_SESSION_FILE ?? "";
   const isOmp =
-    process.title === "omp" ||
-    Boolean(process.env.OMP_PROFILE) ||
-    process.env.PI_CONFIG_DIR === ".omp" ||
-    Boolean(process.env.OMP_AUTORESEARCH_DB_DIR) ||
-    (typeof process.argv[1] === "string" && process.argv[1].includes("@oh-my-pi"));
+    title.includes("omp") ||
+    (title !== "pi" &&
+      (Boolean(process.env.OMP_BIN_NAME) ||
+        Boolean(process.env.OMP_PACKAGE_DIR) ||
+        process.env.PI_CONFIG_DIR === ".omp" ||
+        sessionFile.includes("/.omp/") ||
+        sessionFile.includes("\\.omp\\") ||
+        (typeof process.argv[1] === "string" && process.argv[1].includes("@oh-my-pi"))));
   const dirName = isOmp ? "omp" : "pi";
   const xdg = process.env.XDG_CONFIG_HOME;
   return xdg ? join(xdg, dirName) : join(homedir(), `.${dirName}`);
@@ -311,22 +318,13 @@ export function applyMode(mode: Mode | "off"): void {
 
 interface UI {
   hasUI: boolean;
-  ui: {
-    notify(msg: string, level?: "info" | "warning" | "error"): void;
-    setStatus?(key: string, text: string | undefined): void;
-  };
+  ui: { notify(msg: string, level?: "info" | "warning" | "error"): void };
 }
 
+// One toast for every transition, including off. Nothing else: status text
+// must never reach the model (it used to, as a custom message).
 function notifyMode(ui: UI, mode: string): void {
-  if (!ui.hasUI) return;
-  ui.ui.notify(`caveman: ${mode}`, "info");
-  ui.ui.setStatus?.("caveman", undefined);
-}
-
-function clearStatus(ui: UI): void {
-  if (!ui.hasUI) return;
-  ui.ui.setStatus?.("caveman", undefined);
-  ui.ui.notify("caveman: off", "info");
+  if (ui.hasUI) ui.ui.notify(`caveman: ${mode}`, "info");
 }
 
 // ── SKILL.md and Thesis loading (mirrors caveman 3.2.0) ─────────────────────
@@ -356,7 +354,7 @@ export function loadSkillContent(mode: Mode): string | null {
 export const FALLBACK_THESIS: Record<Mode, string> = {
   caveman: "Respond terse like smart caveman. All technical substance stay. Only fluff die.",
   ultracave: "Respond terse like smart caveman. All technical substance stay. Only fluff die. Then cut again.",
-  megacave: "以文言答。技術之實皆存，唯贅言去之。",
+  megacave: "Telegram mode. Max compression. Abbreviate, symbolize, cut.",
 };
 
 export function getThesisLine(mode: Mode): string {
@@ -389,21 +387,25 @@ export function fallbackRuleset(mode: Mode): string {
     "6. Payload verbatim.\n" +
     "7. Tool runs: bounded status.\n" +
     (mode === "megacave"
-      ? "8. Prose in 文言. Code, commands, paths, errors in their original script.\n"
+      ? "8. Telegram style: abbreviate, symbolize, cut to minimum. Code, commands, paths, errors verbatim.\n"
       : "8. User's language. Compress the style, not the language. Never switch because of quoted text.\n") +
-    "9. Never perform caveman.\n\n" +
+    "9. Never perform caveman.\n" +
+    "10. Think in the same compression: conclusion, then the one fact that decides it. No restating the problem, no narrating obvious steps, no weighing options already rejected.\n\n" +
     "Plain prose for security warnings, irreversible actions, and anything persisted outside chat (code, commits, PRs, docs)." +
     (modeThesis ? "\n\n" + modeThesis : "");
 }
 
+// Per-turn reminder. Never names the mode: the mode name is operator state, not
+// prompt text, and repeating it leaked into the model's context as a user turn.
 export function reinforcementLine(mode: Mode): string {
   const thesis = getThesisLine(mode);
   return (
-    `CAVEMAN MODE ACTIVE (${mode}). ${thesis} ` +
+    `${thesis} ` +
     "Answer only what was asked: no unrequested background, lists, examples, walkthroughs, or follow-up offers; " +
     "give code, steps, or warnings when the task needs them. " +
     "Security warnings, irreversible actions, multi-step order: normal prose. " +
-    "Technical terms, code, commands, paths, and errors stay exact."
+    "Technical terms, code, commands, paths, and errors stay exact. " +
+    "Applies to output and to reasoning: think in the same compression, no restating the problem, no narrating obvious steps."
   );
 }
 
@@ -540,7 +542,7 @@ export function parseModeChange(promptRaw: string): Mode | "off" | null {
 const MODE_CHOICES = [
   { value: "caveman",   label: "caveman",   description: "smart caveman voice (default)" },
   { value: "ultracave", label: "ultracave", description: "maximum compression, grammar stripped" },
-  { value: "megacave",  label: "megacave",  description: "Classical Chinese (文言文)" },
+  { value: "megacave",  label: "megacave",  description: "telegram mode: max compression, abbreviations, symbols" },
   { value: "status",    label: "status",    description: "show current mode and stats" },
   { value: "off",       label: "off",       description: "disabled" },
 ];
@@ -555,9 +557,12 @@ function getModeCompletions(prefix: string) {
 
 // ── Status display ──────────────────────────────────────────────────────────
 
+// UI-only: status must never enter the model context. Sending it as a custom
+// message turned it into a model-visible user turn, so it now goes through the
+// TUI toast and nowhere else.
 function displayStatus(
-  pi: ExtensionAPI,
   ctx: { hasUI: boolean; ui: { notify(msg: string, level?: "info" | "warning" | "error"): void } },
+  stats: SessionStats,
 ): void {
   const active = readFlag();
   const def = resolveDefault();
@@ -570,10 +575,19 @@ function displayStatus(
   const lines: string[] = [
     `${BOLD}Caveman${RST}: ${mc}${mode}${RST}${def !== mode ? ` ${DIM}(default: ${def})${RST}` : ""}`,
     "",
-    ` ${sessionStats.turns} turns ${DIM}│${RST} ${sessionStats.outputTokens.toLocaleString()} out ${DIM}│${RST} ${sessionStats.cacheReadTokens.toLocaleString()} cached ${DIM}│${RST} ${sessionStats.inputTokens.toLocaleString()} in`,
+    ` ${stats.turns} turns ${DIM}│${RST} ${stats.outputTokens.toLocaleString()} out ${DIM}│${RST} ${stats.cacheReadTokens.toLocaleString()} cached ${DIM}│${RST} ${stats.inputTokens.toLocaleString()} in`,
   ];
+  if (stats.reasoningTokens > 0) {
+    // Reasoning is a subset of output; showing it proves the thinking rules
+    // bite, since compressed thinking is the token win that never shows up
+    // in the visible answer.
+    const share = Math.round((stats.reasoningTokens / stats.outputTokens) * 100);
+    lines.push(
+      ` ${DIM}└─${RST} ${stats.reasoningTokens.toLocaleString()} of that reasoning ${DIM}(${share}% of output)${RST}`,
+    );
+  }
 
-  const savings = estimateSavings(sessionStats.outputTokens, mode);
+  const savings = estimateSavings(stats.outputTokens, mode);
   if (savings && savings.estSaved > 0) {
     lines.push(
       "",
@@ -595,11 +609,6 @@ function displayStatus(
 
   const msg = lines.join("\n");
   if (ctx.hasUI) ctx.ui.notify(msg, "info");
-  pi.sendMessage({
-    customType: "caveman-status",
-    content: msg,
-    display: false,
-  }, { triggerTurn: false });
 }
 
 // ── Extension factory ───────────────────────────────────────────────────────
@@ -610,22 +619,33 @@ function isContinuationReason(reason: string | undefined): boolean {
 
 export default function cavemanExtension(pi: ExtensionAPI) {
   let lastInjectedMode: Mode | null = null;
+  // Factory-scoped, not module-scoped: oh-my-pi re-invokes the factory for each
+  // child (subagent) session while sharing the imported module, so module-level
+  // counters let a subagent corrupt the parent's stats and off-state.
+  let sessionStats: SessionStats = freshStats();
+  let sessionExplicitOff = false;
 
   const resetSessionState = (): void => {
-    sessionStats = { turns: 0, outputTokens: 0, cacheReadTokens: 0, inputTokens: 0 };
+    sessionStats = freshStats();
     sessionExplicitOff = false;
     lastInjectedMode = null;
   };
 
+  // One reader for "what mode is on right now": flag first, then the configured
+  // default unless this session was explicitly turned off. Null means inactive.
+  const activeMode = (): Mode | null => {
+    const flag = readFlag();
+    if (flag) return flag;
+    if (sessionExplicitOff) return null;
+    const def = resolveDefault();
+    return def === "off" ? null : def;
+  };
+
   const activateSession = (ctx: UI): void => {
-    let mode = readFlag();
-    if (!mode && !sessionExplicitOff) {
-      const def = resolveDefault();
-      if (def !== "off") mode = def;
-    }
-    if (!mode || (mode as string) === "off") {
+    const mode = activeMode();
+    if (!mode) {
       deleteFlag();
-      clearStatus(ctx);
+      notifyMode(ctx, "off");
       return;
     }
     applyMode(mode);
@@ -651,6 +671,10 @@ export default function cavemanExtension(pi: ExtensionAPI) {
 
   onSessionEvent("session_start", handleSessionBoundary);
   onSessionEvent("session_switch", handleSessionBoundary);
+  // oh-my-pi emits session_clear from its /clear path (agent-session.ts,
+  // resetSessionContext); pi has no equivalent event. Registering it keeps the
+  // counters honest on omp and is inert on pi.
+  onSessionEvent("session_clear", handleSessionBoundary);
 
   // ── turn_end: accumulate token stats ─────────────────────────────────
   pi.on("turn_end", (event) => {
@@ -662,6 +686,9 @@ export default function cavemanExtension(pi: ExtensionAPI) {
       sessionStats.outputTokens += usage.output ?? 0;
       sessionStats.cacheReadTokens += usage.cacheRead ?? 0;
       sessionStats.inputTokens += usage.input ?? 0;
+      // pi reports `reasoning`, oh-my-pi `reasoningTokens`; both are a subset
+      // of `output`, so the totals stay additive and comparable.
+      sessionStats.reasoningTokens += usage.reasoning ?? usage.reasoningTokens ?? 0;
     }
   });
 
@@ -677,7 +704,6 @@ export default function cavemanExtension(pi: ExtensionAPI) {
         const def = resolveDefault();
         const mode = def === "off" ? "caveman" : def;
         sessionExplicitOff = false;
-        lastInjectedMode = null;
         applyMode(mode);
         saveUserConfigMode(mode);
         notifyMode(ctx, mode);
@@ -687,13 +713,12 @@ export default function cavemanExtension(pi: ExtensionAPI) {
       const res = resolveModeArg(rawArg, resolveDefault);
 
       if (res.action === "status") {
-        displayStatus(pi, ctx);
+        displayStatus(ctx, sessionStats);
         return;
       }
 
       if (res.action === "set" && res.mode) {
         sessionExplicitOff = false;
-        lastInjectedMode = null;
         applyMode(res.mode);
         saveUserConfigMode(res.mode);
         notifyMode(ctx, res.mode);
@@ -702,10 +727,9 @@ export default function cavemanExtension(pi: ExtensionAPI) {
 
       if (res.action === "clear") {
         sessionExplicitOff = true;
-        lastInjectedMode = null;
         applyMode("off");
         saveUserConfigMode("off");
-        clearStatus(ctx);
+        notifyMode(ctx, "off");
         return;
       }
 
@@ -723,46 +747,52 @@ export default function cavemanExtension(pi: ExtensionAPI) {
   pi.registerCommand("caveman-status", {
     description: "Show current caveman mode and config",
     handler: async (_args, ctx) => {
-      displayStatus(pi, ctx);
+      displayStatus(ctx, sessionStats);
     },
   });
 
-  // ── before_agent_start: per-turn reinforcement ────────────────────────
-  // Injects full SKILL.md content on activation / mode-switch.
-  // Subsequent continuing turns use a lightweight single-line reminder to preserve tokens & prompt cache.
-  pi.on("before_agent_start", async (_event, _ctx) => {
-    let active = readFlag();
-    if (!active && !sessionExplicitOff) {
-      const def = resolveDefault();
-      if (def !== "off") active = def;
-    }
-    if (!active || (active as string) === "off") {
+  // ── before_agent_start: ruleset injection ─────────────────────────────
+  // The ruleset is prompt text, not conversation: it goes into the system
+  // prompt. On pi that is a named, mutable section (cache-stable, persisted as
+  // a system-section patch, never a user turn). oh-my-pi exposes no
+  // systemPromptOptions and treats a returned systemPrompt as a one-turn
+  // override, so there the ruleset must ride along on every turn.
+  pi.on("before_agent_start", async (event) => {
+    const e = event as {
+      systemPrompt?: string | string[];
+      systemPromptOptions?: { sections?: Record<string, string> };
+    };
+    const sections = e.systemPromptOptions?.sections;
+
+    const active = activeMode();
+    if (!active) {
       lastInjectedMode = null;
+      // Drop the section so the diff removes it from the transcript.
+      if (sections) delete sections[CAVEMAN_SECTION];
       return;
     }
 
     const modeChanged = active !== lastInjectedMode;
     lastInjectedMode = active;
 
-    let content: string;
-    if (modeChanged) {
-      const skillContent = loadSkillContent(active);
-      const header = `CAVEMAN MODE ACTIVE — mode: ${active}\n\n`;
-      content = skillContent
-        ? header + skillContent
-        : header + fallbackRuleset(active);
-    } else {
-      if (!getReinforce()) return;
-      content = reinforcementLine(active);
+    if (sections) {
+      // pi keeps this section in the transcript and replays it from the prompt
+      // cache. Always writing the full ruleset keeps the per-turn diff a no-op;
+      // writing a shorter reminder would REPLACE the ruleset (the diff sees a
+      // changed section, not an addition), deleting rules 1-6 and the
+      // mode-specific guidance. Reinforcement is therefore an omp-only knob.
+      sections[CAVEMAN_SECTION] = loadSkillContent(active) ?? fallbackRuleset(active);
+      return;
     }
 
-    return {
-      message: {
-        customType: "caveman-reinforcement",
-        content,
-        display: false,
-      },
-    };
+    // oh-my-pi: the returned systemPrompt overrides only this turn, so the
+    // ruleset must ride along every turn or caveman silently stops applying.
+    // Appending a block preserves every original block verbatim, which its
+    // tool-command routing checks.
+    const content = modeChanged || !getReinforce()
+      ? loadSkillContent(active) ?? fallbackRuleset(active)
+      : reinforcementLine(active);
+    return { systemPrompt: [...(e.systemPrompt ?? []), content] };
   });
 
   // ── input: intercept user prompts for mode changes ─────────────────────
@@ -772,13 +802,7 @@ export default function cavemanExtension(pi: ExtensionAPI) {
     if (typeof text !== "string") return;
     const change = parseModeChange(text);
     if (change) {
-      if (change === "off") {
-        sessionExplicitOff = true;
-        lastInjectedMode = null;
-      } else {
-        sessionExplicitOff = false;
-        lastInjectedMode = null;
-      }
+      sessionExplicitOff = change === "off";
       applyMode(change);
       saveUserConfigMode(change);
     }

@@ -15,11 +15,15 @@ Ultracave is caveman with the grammar stripped. Payload only.
 
 ## Persistence
 
-Every response, whole session, until "stop caveman" or "normal mode". Unsure? Still on. `/caveman status` reports the mode and changes nothing: relay the hook's `Caveman mode: <mode>` value; with no hook, the mode you were in (or `off`) plus `(not tracked by this host)`.
+Every response, whole session, until "stop caveman" or "normal mode". Unsure? Still on. `/caveman status` reports mode and token usage. Report the mode name only when the user explicitly asks for status. Never mention the mode name in normal responses.
 
 ## Floor
 
 Never cut: code, commands, paths, API names, error strings (verbatim). not/never/no/only/except. Numbers and units. The user's language. One term per thing. No invented abbreviations, no arrows. Existing comments in files you edit: never delete or shorten unless asked.
+
+## Thoughts
+
+Reasoning compresses the same as output. Fragments in thinking. No problem restatement, no obvious steps, no option-by-option commentary. Conclusion first, then the one fact that decides it. Cut the thought that would be deleted from the answer.
 
 ## Rules
 
